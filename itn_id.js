@@ -76,9 +76,16 @@
     return Object.prototype.hasOwnProperty.call(obj, key);
   }
 
+  function isAsciiDigits(word) {
+    return /^[0-9]+$/.test(word);
+  }
+
   function parseSubThousand(words, idx) {
     if (idx >= words.length) {
       return null;
+    }
+    if (isAsciiDigits(words[idx])) {
+      return [BigInt(words[idx]), idx + 1];
     }
     if (words[idx] === 'nol') {
       return [0, idx + 1];
@@ -154,7 +161,10 @@
     if (pos < words.length) {
       const cur = words[pos];
       const nxt = pos + 1 < words.length ? words[pos + 1] : '';
-      if (
+      if (isAsciiDigits(cur)) {
+        parts.push(cur);
+        pos += 1;
+      } else if (
         cur === 'sepuluh' ||
         cur === 'sebelas' ||
         cur === 'seratus' ||
@@ -265,7 +275,7 @@
     }
 
     const sub = parseSubThousand(words, pos);
-    if (sub !== null && !(matched && sub[0] === 0)) {
+    if (sub !== null && !(matched && (sub[0] === 0 || sub[0] === 0n || sub[0] >= 1000))) {
       total += BigInt(sub[0]);
       pos = sub[1];
       matched = true;
@@ -344,11 +354,25 @@
     return token.length > 0 && /^\s+$/.test(token) && !token.includes('\n') && !token.includes('\r');
   }
 
+  function parseSpokenDigitsBeforePersen(words, idx) {
+    let pos = idx;
+    const digits = [];
+    while (pos < words.length && hasOwn(DIGITS, words[pos])) {
+      digits.push(String(DIGITS[words[pos]]));
+      pos += 1;
+    }
+    if (digits.length >= 2 && digits.length <= 3 && pos < words.length && words[pos] === 'persen') {
+      return [BigInt(digits.join('')), pos + 1];
+    }
+    return null;
+  }
+
   function normalizeWordRun(tokens, wordIndices) {
     const words = wordIndices.map((i) => tokens[i].toLowerCase());
     const out = [];
     let w = 0;
     const n = words.length;
+    let prevUnconvertedDigit = false;
 
     while (w < n) {
       const parsed = parseNumber(words, w);
@@ -360,6 +384,7 @@
         if (nextWord === 'rupiah') {
           out.push(formatRupiah(parsed));
           w = endW + 1;
+          prevUnconvertedDigit = false;
           if (w < n) {
             out.push(tokens[wordIndices[w - 1] + 1]);
           }
@@ -369,10 +394,25 @@
         if (nextWord === 'persen') {
           out.push(`${formatNumber(parsed)}%`);
           w = endW + 1;
+          prevUnconvertedDigit = false;
           if (w < n) {
             out.push(tokens[wordIndices[w - 1] + 1]);
           }
           continue;
+        }
+
+        if (!prevUnconvertedDigit) {
+          const spokenPersen = parseSpokenDigitsBeforePersen(words, w);
+          if (spokenPersen !== null) {
+            const [val, nextW] = spokenPersen;
+            out.push(`${val.toString()}%`);
+            w = nextW;
+            prevUnconvertedDigit = false;
+            if (w < n) {
+              out.push(tokens[wordIndices[w - 1] + 1]);
+            }
+            continue;
+          }
         }
 
         const unitMatch = matchUnit(words, endW);
@@ -380,15 +420,21 @@
           const [suffix, unitEnd] = unitMatch;
           out.push(`${formatNumber(parsed)}${suffix}`);
           w = unitEnd;
+          prevUnconvertedDigit = false;
           if (w < n) {
             out.push(tokens[wordIndices[w - 1] + 1]);
           }
           continue;
         }
 
-        if (BEFORE_COUNTER_WORDS.has(nextWord) || AFTER_COUNTER_WORDS.has(prevWord)) {
+        const isStandaloneAsciiDigits = endW === w + 1 && isAsciiDigits(words[w]);
+        if (
+          !isStandaloneAsciiDigits &&
+          (BEFORE_COUNTER_WORDS.has(nextWord) || AFTER_COUNTER_WORDS.has(prevWord))
+        ) {
           out.push(formatNumber(parsed));
           w = endW;
+          prevUnconvertedDigit = false;
           if (w < n) {
             out.push(tokens[wordIndices[w - 1] + 1]);
           }
@@ -398,6 +444,7 @@
 
       const rawWord = tokens[wordIndices[w]];
       out.push(hasOwn(ACRONYMS, words[w]) ? ACRONYMS[words[w]] : rawWord);
+      prevUnconvertedDigit = hasOwn(DIGITS, words[w]);
       w += 1;
       if (w < n) {
         out.push(tokens[wordIndices[w - 1] + 1]);
