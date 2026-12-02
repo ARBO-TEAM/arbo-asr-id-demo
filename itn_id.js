@@ -72,6 +72,75 @@
     vip: 'VIP',
   });
 
+  const NONWORD_PHRASE_CORRECTIONS = [
+    [['tuh', 'juribu'], 'tujuh ribu'],
+    [['tuh', 'ciribu'], 'tujuh ribu'],
+    [['di', 'cuba'], 'dicoba'],
+    [['kudang', 'garam'], 'gudang garam'],
+  ];
+
+  const NONWORD_WORD_CORRECTIONS = Object.freeze({
+    pendera: 'bendera',
+    puku: 'buku',
+    punggos: 'bungkus',
+    punggus: 'bungkus',
+    bungus: 'bungkus',
+    kudang: 'gudang',
+    kudanggaran: 'gudang garam',
+    dicuba: 'dicoba',
+    nampelas: 'enam belas',
+  });
+
+  const NONWORD_LOOKUP = Object.freeze(
+    Object.assign(
+      {},
+      ...NONWORD_PHRASE_CORRECTIONS.map(([phrase, repl]) => ({ [phrase.join(' ')]: repl })),
+      NONWORD_WORD_CORRECTIONS,
+    ),
+  );
+
+  function escapeRegex(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  const NONWORD_RE = new RegExp(
+    '(?<![\\p{L}\\p{N}_])(?:' +
+      [
+        ...NONWORD_PHRASE_CORRECTIONS.map(([phrase]) => phrase.map(escapeRegex).join('[ \\t]+')),
+        ...Object.keys(NONWORD_WORD_CORRECTIONS).map(escapeRegex),
+      ].join('|') +
+      ')(?![\\p{L}\\p{N}_])',
+    'giu',
+  );
+
+  function isUpperChar(ch) {
+    return ch === ch.toUpperCase() && ch !== ch.toLowerCase();
+  }
+
+  function preserveCase(src, replacement) {
+    if (src === src.toUpperCase() && src !== src.toLowerCase()) {
+      return replacement.toUpperCase();
+    }
+    const srcWords = src.trim().split(/[ \t]+/);
+    const repWords = replacement.split(' ');
+    if (srcWords.length === repWords.length) {
+      return repWords
+        .map((rw, idx) => (isUpperChar(srcWords[idx][0]) ? rw[0].toUpperCase() + rw.slice(1) : rw))
+        .join(' ');
+    }
+    if (isUpperChar(src[0])) {
+      return replacement[0].toUpperCase() + replacement.slice(1);
+    }
+    return replacement;
+  }
+
+  function correctNonwords(text) {
+    return text.replace(NONWORD_RE, (raw) => {
+      const key = raw.toLowerCase().trim().replace(/[ \t]+/g, ' ');
+      return preserveCase(raw, NONWORD_LOOKUP[key]);
+    });
+  }
+
   function hasOwn(obj, key) {
     return Object.prototype.hasOwnProperty.call(obj, key);
   }
@@ -459,9 +528,10 @@
       return text;
     }
 
-    const tokens = text.match(TOKEN_RE);
+    const corrected = correctNonwords(text);
+    const tokens = corrected.match(TOKEN_RE);
     if (!tokens) {
-      return text;
+      return corrected;
     }
 
     const result = [];

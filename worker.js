@@ -2,6 +2,10 @@ importScripts('./cactus.js', './itn_id.js');
 
 const CACHE_NAME = 'arbo-asr-id-v1';
 const SAMPLE_RATE = 16000;
+const RMS_FLOOR = 0.0018;
+const RMS_TARGET = 0.125;
+const MAX_GAIN = 6.0;
+const PEAK_CLAMP = 0.95;
 
 const state = {
   modulePromise: null,
@@ -56,6 +60,27 @@ function normalizeKeywords(keywords) {
     .map((line) => String(line).trim())
     .filter(Boolean)
     .join('\n');
+}
+
+function normalizePcmRms(pcm) {
+  if (!pcm || pcm.length === 0) {
+    return pcm;
+  }
+  let sumSq = 0;
+  for (let i = 0; i < pcm.length; i += 1) {
+    const s = pcm[i];
+    sumSq += s * s;
+  }
+  const rms = Math.sqrt(sumSq / pcm.length);
+  if (rms < RMS_FLOOR || rms >= RMS_TARGET) {
+    return pcm;
+  }
+  const gain = Math.min(RMS_TARGET / rms, MAX_GAIN);
+  const out = new Float32Array(pcm.length);
+  for (let i = 0; i < pcm.length; i += 1) {
+    out[i] = Math.max(-PEAK_CLAMP, Math.min(PEAK_CLAMP, pcm[i] * gain));
+  }
+  return out;
 }
 
 async function openModelCache() {
@@ -258,12 +283,14 @@ async function handleTranscribe(msg) {
   const t0 = performance.now();
   let jsonStr = '';
 
+  const normalized = normalizePcmRms(pcm);
+
   try {
-    pcmPtr = M._malloc(pcm.length * 4);
+    pcmPtr = M._malloc(normalized.length * 4);
     if (!pcmPtr) {
       throw new Error('WASM _malloc failed for PCM buffer');
     }
-    new Float32Array(M.HEAPU8.buffer, pcmPtr, pcm.length).set(pcm);
+    new Float32Array(M.HEAPU8.buffer, pcmPtr, normalized.length).set(normalized);
 
     langPtr = allocUtf8(M, language);
     kwPtr = allocUtf8(M, keywords);
@@ -273,7 +300,7 @@ async function handleTranscribe(msg) {
       throw new Error('WASM _malloc failed for output buffer');
     }
 
-    const rc = M._cactus_transcribe(pcmPtr, pcm.length, langPtr, kwPtr, 0, outPtr, outCap);
+    const rc = M._cactus_transcribe(pcmPtr, normalized.length, langPtr, kwPtr, 0, outPtr, outCap);
     if (rc < 0) {
       throw new Error(`cactus_transcribe failed (rc=${rc}): ${readLastError(M)}`);
     }
