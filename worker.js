@@ -6,6 +6,13 @@ const RMS_FLOOR = 0.0018;
 const RMS_TARGET = 0.125;
 const MAX_GAIN = 6.0;
 const PEAK_CLAMP = 0.95;
+const VAD_FRAME_MS = 20;
+const VAD_PAD_MS = 250;
+const VAD_MIN_SPEECH_RMS = 0.0035;
+const VAD_NOISE_PERCENTILE = 0.15;
+const VAD_NOISE_MULT = 2.5;
+const VAD_PEAK_RATIO = 0.08;
+const VAD_MIN_CONSECUTIVE_FRAMES = 2;
 
 const state = {
   modulePromise: null,
@@ -60,6 +67,86 @@ function normalizeKeywords(keywords) {
     .map((line) => String(line).trim())
     .filter(Boolean)
     .join('\n');
+}
+
+function trimSilencePcm(pcm, sampleRate = SAMPLE_RATE, padMs = VAD_PAD_MS) {
+  if (!pcm || pcm.length === 0) {
+    return { pcm: new Float32Array(0), hasSpeech: false };
+  }
+
+  const frameLen = Math.max(1, Math.floor(sampleRate * (VAD_FRAME_MS / 1000)));
+  const frameRms = [];
+  let peakRms = 0;
+
+  for (let start = 0; start < pcm.length; start += frameLen) {
+    const end = Math.min(start + frameLen, pcm.length);
+    let sumSq = 0;
+    for (let i = start; i < end; i += 1) {
+      const s = pcm[i];
+      sumSq += s * s;
+    }
+    const rms = Math.sqrt(sumSq / (end - start));
+    frameRms.push(rms);
+    if (rms > peakRms) {
+      peakRms = rms;
+    }
+  }
+
+  if (peakRms < VAD_MIN_SPEECH_RMS) {
+    return { pcm: new Float32Array(0), hasSpeech: false };
+  }
+
+  const ordered = frameRms.slice().sort((a, b) => a - b);
+  let noiseFloor = ordered[0];
+  if (ordered.length > 1) {
+    const pos = (ordered.length - 1) * VAD_NOISE_PERCENTILE;
+    const lo = Math.floor(pos);
+    const hi = Math.min(lo + 1, ordered.length - 1);
+    const frac = pos - lo;
+    noiseFloor = ordered[lo] * (1 - frac) + ordered[hi] * frac;
+  }
+
+  const thresh = Math.max(
+    VAD_MIN_SPEECH_RMS,
+    noiseFloor * VAD_NOISE_MULT,
+    peakRms * VAD_PEAK_RATIO,
+  );
+
+  let firstSpeech = -1;
+  let lastSpeech = -1;
+  let runStart = -1;
+
+  for (let i = 0; i < frameRms.length; i += 1) {
+    if (frameRms[i] >= thresh) {
+      if (runStart === -1) {
+        runStart = i;
+      }
+    } else if (runStart !== -1) {
+      if (i - runStart >= VAD_MIN_CONSECUTIVE_FRAMES) {
+        if (firstSpeech === -1) {
+          firstSpeech = runStart;
+        }
+        lastSpeech = i - 1;
+      }
+      runStart = -1;
+    }
+  }
+
+  if (runStart !== -1 && frameRms.length - runStart >= VAD_MIN_CONSECUTIVE_FRAMES) {
+    if (firstSpeech === -1) {
+      firstSpeech = runStart;
+    }
+    lastSpeech = frameRms.length - 1;
+  }
+
+  if (firstSpeech === -1 || lastSpeech === -1) {
+    return { pcm: new Float32Array(0), hasSpeech: false };
+  }
+
+  const padSamples = Math.max(0, Math.floor((sampleRate * padMs) / 1000));
+  const trimStart = Math.max(0, firstSpeech * frameLen - padSamples);
+  const trimEnd = Math.min(pcm.length, (lastSpeech + 1) * frameLen + padSamples);
+  return { pcm: pcm.subarray(trimStart, trimEnd), hasSpeech: true };
 }
 
 function normalizePcmRms(pcm) {
@@ -274,16 +361,30 @@ async function handleTranscribe(msg) {
   const keywords = normalizeKeywords(msg.keywords);
   const applyItn = Boolean(msg.itn);
 
-  const outCap = Math.max(65536, Math.ceil(pcm.length / SAMPLE_RATE) * 16384);
+  const t0 = performance.now();
+  const { pcm: trimmed, hasSpeech } = trimSilencePcm(pcm, SAMPLE_RATE, VAD_PAD_MS);
+  if (!hasSpeech || trimmed.length === 0) {
+    self.postMessage({
+      type: 'result',
+      raw_text: '',
+      text: '',
+      language: language || 'id',
+      ttft_ms: 0,
+      decode_tps: 0,
+      elapsed_ms: performance.now() - t0,
+      audio_sec: pcm.length / SAMPLE_RATE,
+    });
+    return;
+  }
+
+  const normalized = normalizePcmRms(trimmed);
+  const outCap = Math.max(65536, Math.ceil(normalized.length / SAMPLE_RATE) * 16384);
   let pcmPtr = 0;
   let langPtr = 0;
   let kwPtr = 0;
   let outPtr = 0;
 
-  const t0 = performance.now();
   let jsonStr = '';
-
-  const normalized = normalizePcmRms(pcm);
 
   try {
     pcmPtr = M._malloc(normalized.length * 4);
