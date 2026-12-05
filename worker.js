@@ -7,11 +7,11 @@ const RMS_TARGET = 0.125;
 const MAX_GAIN = 6.0;
 const PEAK_CLAMP = 0.95;
 const VAD_FRAME_MS = 20;
-const VAD_PAD_MS = 250;
-const VAD_MIN_SPEECH_RMS = 0.0035;
+const VAD_PAD_MS = 300;
+const VAD_MIN_SPEECH_RMS = 0.0012;
 const VAD_NOISE_PERCENTILE = 0.15;
-const VAD_NOISE_MULT = 2.5;
-const VAD_PEAK_RATIO = 0.08;
+const VAD_NOISE_MULT = 1.8;
+const VAD_PEAK_RATIO = 0.03;
 const VAD_MIN_CONSECUTIVE_FRAMES = 2;
 
 const state = {
@@ -362,8 +362,8 @@ async function handleTranscribe(msg) {
   const applyItn = Boolean(msg.itn);
 
   const t0 = performance.now();
-  const { pcm: trimmed, hasSpeech } = trimSilencePcm(pcm, SAMPLE_RATE, VAD_PAD_MS);
-  if (!hasSpeech || trimmed.length === 0) {
+  const { hasSpeech } = trimSilencePcm(pcm, SAMPLE_RATE, VAD_PAD_MS);
+  if (!hasSpeech) {
     self.postMessage({
       type: 'result',
       raw_text: '',
@@ -377,7 +377,7 @@ async function handleTranscribe(msg) {
     return;
   }
 
-  const normalized = normalizePcmRms(trimmed);
+  const normalized = normalizePcmRms(pcm);
   const outCap = Math.max(65536, Math.ceil(normalized.length / SAMPLE_RATE) * 16384);
   let pcmPtr = 0;
   let langPtr = 0;
